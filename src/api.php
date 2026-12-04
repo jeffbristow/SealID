@@ -7,6 +7,7 @@
  *   POST ?a=inbox    {from, seq}  "I vouched for you"
  *   POST ?a=reach    {url}        "can you reach this Seal ID?"
  *   GET  ?a=lookup&q=example.com   1.5.0: public checker — whose Seal ID is this domain / address?
+ *   POST ?a=key_update {key, ts, sig}  1.6.0: an updated copy of the owner's key, signed by that key
  */
 declare(strict_types=1);
 require __DIR__ . '/lib/bootstrap.php';
@@ -124,6 +125,7 @@ try {
                 'profile' => $base . '/',
                 'name' => $st['name'],
                 'fp' => $st['fp'],
+                'pq' => !empty($st['pq']),                 // 1.6.0: has a post-quantum encryption subkey
                 'avatar' => ($a = avatar_url()) ? $base . '/' . $a : null,
             ], 200, true);
 
@@ -151,6 +153,37 @@ try {
             own_recheck(1, true, $seq);
             Chain::writeBundle();
             json_out(['ok' => true, 'url' => $st['url'], 'seq' => $seq], 200, true);
+
+        case 'key_update':
+            // 1.6.0: the owner's app (Seal Chat) sends an updated copy of the identity key — e.g. with
+            // a post-quantum subkey. It needs no login: it must be signed by the identity's own key,
+            // over Chain::keyUpdateText(), within 15 minutes, not older than the last one. The copy is
+            // MERGED into the stored key (new subkeys and signatures added, nothing removed).
+            if ($method !== 'POST') fail(405, 'POST only.');
+            if (!is_installed()) fail(404, 'Not set up yet.');
+            if (!rate_limit('key_update', 10, 3600)) fail(429, 'Too many attempts. Try again later.');
+            $b = body_json();
+            $key = (string)($b['key'] ?? '');
+            $ts = $b['ts'] ?? null;
+            $sig = (string)($b['sig'] ?? '');
+            if ($key === '' || $sig === '' || !is_int($ts)) fail(400, 'Send key, ts and sig.');
+            if (strlen($key) > 150000) fail(413, 'That key is too large.');
+            if (abs(time() - $ts) > 900) fail(422, 'The time stamp is too far from this server’s clock. Check the time on your computer.');
+            $st = Chain::state();
+            if (empty($st['fp'])) fail(500, 'This Seal ID is not working right now.');
+            try { $current = Pgp::readKey((string)$st['key']); } catch (PgpError $e) { fail(500, $e->getMessage()); }
+            $v = Pgp::verifyDetached(Chain::keyUpdateText($st['url'], $st['fp'], $ts, hash('sha256', $key)), $sig, $current);
+            if (!$v['ok']) fail(403, 'Not signed by this Seal ID’s key: ' . $v['error']);
+            $r = with_lock(function () use ($ts, $key) {
+                $last = (int)(jread('key_update.json', [])['ts'] ?? 0);
+                if ($ts < $last) return null;          // (a replay merges nothing new: only older copies are refused)
+                jwrite('key_update.json', ['ts' => $ts, 'at' => time()]);
+                return true;
+            });
+            if ($r === null) fail(409, 'A newer update was already received. Try again.');
+            try { $m = Chain::mergeKey($key); } catch (ChainError | PgpError $e) { fail(422, $e->getMessage()); }
+            json_out(['ok' => true, 'changed' => $m['changed'], 'url' => $m['st']['url'], 'fp' => $m['st']['fp'],
+                'pq' => array_column($m['st']['pq'], 'fp'), 'pq_retired' => array_column($m['st']['pq_retired'], 'fp')], 200, true);
 
         case 'reach':
             if ($method !== 'POST') fail(405, 'POST only.');

@@ -197,6 +197,7 @@ function peer_verify(string $url, bool $checkProofs = true): array
         'fp' => $st['fp'],
         'fps' => $st['fps'],
         'algo' => Pgp::algoName($st['parsed_key']['primary']),
+        'pq' => $st['pq'],               // 1.6.0
         'seq' => $st['seq'],
         'hash' => $st['hash'],
         'hashes' => $st['hashes'],

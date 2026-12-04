@@ -25,6 +25,13 @@ setSavedKeyProvider(async () => {
   return out;
 });
 
+/** 1.6.0: the post-quantum mark (the key has a post-quantum encryption subkey bound by its main key). */
+function pqBadge(pq) {
+  if (!pq || !pq.length) return null;
+  return el('span', { class: 'badge s-pq', title: 'Post-quantum encryption subkey (' + pq[pq.length - 1].algo + ') …' + pq[pq.length - 1].fp.slice(-16) },
+    el('span', { 'aria-hidden': 'true' }, '🛡'), ' Post-quantum encryption');
+}
+
 /* ------------------------------------------------------------------ */
 async function api(action, body) {
   const r = await fetch('admin.php?a=' + action, {
@@ -33,7 +40,11 @@ async function api(action, body) {
   let j = null;
   try { j = await r.json(); } catch { /* not JSON */ }
   if (r.status === 401) { D.admin = false; renderLogin(); throw new Error('Please sign in again.'); }
-  if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('Server error (HTTP ' + r.status + ')'));
+  if (!r.ok || !j || !j.ok) {
+    const e = new Error((j && j.error) || ('Server error (HTTP ' + r.status + ')'));
+    e.code = j && j.code;
+    throw e;
+  }
   if (j.identity) S = j;
   return j;
 }
@@ -253,7 +264,7 @@ function render() {
       el('div', { class: 'row' }, avatarEl(I.avatar_url, I.name),
         el('div', {}, el('h1', { class: 'mb0' }, I.name || 'Seal ID'), el('div', { class: 'idurl' }, I.url))),
       el('button', { class: 'btn small ghost', type: 'button', onclick: async () => { await api('logout').catch(() => {}); signer.forget(); location.reload(); } }, 'Sign out')),
-    el('div', { class: 'fp mt' }, fpGroups(I.fp), ' · ', I.algo, ' · ', I.seq + ' signed statements'),
+    el('div', { class: 'fp mt' }, fpGroups(I.fp), ' · ', I.algo, ' · ', I.seq + ' signed statements', pqBadge(I.pq) ? ' ' : '', pqBadge(I.pq)),
     banner || "",
     el('div', { class: 'mt' }, keyBar()),
     tabBar, body);
@@ -454,7 +465,7 @@ function drawReport(out, r) {
   box.append(el('div', { class: 'peer-head' },
     avatarEl(r.avatar, r.name),
     el('div', {}, el('h3', { class: 'mb0' }, r.name || r.url), el('div', { class: 'idurl' }, r.url),
-      el('div', { class: 'fp' }, fpGroups(r.fp) + ' · ' + r.algo),
+      el('div', { class: 'fp' }, fpGroups(r.fp) + ' · ' + r.algo, pqBadge(r.pq) ? ' ' : '', pqBadge(r.pq)),
       el('div', { class: 'tiny muted' }, r.seq + ' signed statements · ' + (r.pin === 'match' ? 'same identity as before' : r.pin === 'new' ? 'first time seen' : r.pin) + (r.dns && r.dns.fp === r.fp ? ' · key confirmed by DNS' : '')))));
   if (r.bio) box.append(el('p', { class: 'small muted' }, r.bio));
 
@@ -620,14 +631,14 @@ function keyStorageCard() {
       const withPk = el('button', { class: 'btn primary', type: 'button' }, 'Save with a passkey');
       withPk.addEventListener('click', () => busy(withPk, async () => {
         if (!needKey()) return;
-        await deviceKey.save(KID(), signer.secretArmored(), { method: 'passkey', label: 'Seal ID · ' + host });
+        await deviceKey.save(KID(), await signer.secretArmored(), { method: 'passkey', label: 'Seal ID · ' + host });
         toast('Saved. Next time, one tap unlocks it.');
         render();
       }));
       const withPass = el('button', { class: 'btn', type: 'button' }, 'Save with a passphrase');
       withPass.addEventListener('click', () => busy(withPass, async () => {
         if (!needKey()) return;
-        await deviceKey.save(KID(), signer.secretArmored(), { method: 'passphrase', passphrase: pass.value });
+        await deviceKey.save(KID(), await signer.secretArmored(), { method: 'passphrase', passphrase: pass.value });
         pass.value = '';
         toast('Saved on this device.');
         render();
@@ -649,7 +660,7 @@ function keyStorageCard() {
       up.addEventListener('click', () => busy(up, async () => {
         if (p1.value !== p2.value) throw new Error('The passphrases are different.');
         if (!needKey()) return;
-        const blob = await serverCopy.make(D.url, S.identity.fp, signer.secretArmored(), p1.value);
+        const blob = await serverCopy.make(D.url, S.identity.fp, await signer.secretArmored(), p1.value);
         await api('keystore_put', { blob });
         p1.value = p2.value = '';
         toast('Stored (encrypted).');
@@ -690,7 +701,7 @@ function keyBackupCard() {
     el('h3', { class: 'mt' }, 'Private key'),
     el('div', { class: 'grid2' }, p1, p2),
     el('div', { class: 'row wrapline' }, save,
-      el('span', { class: 'tiny muted' }, signer.loaded() ? 'Uses the key unlocked in this tab.' : 'Asks for your key first (file, saved key or passkey).')));
+      el('span', { class: 'tiny muted' }, signer.loaded() ? 'Uses the key unlocked in this tab' + (signer.pqCount() ? ', including its post-quantum subkey.' : '.') : 'Asks for your key first (file, saved key or passkey).')));
 }
 
 function renderSettings(root) {
@@ -749,12 +760,37 @@ function renderSettings(root) {
   // Key
   const kta = el('textarea', { placeholder: '-----BEGIN PGP PUBLIC KEY BLOCK-----' });
   const ksave = el('button', { class: 'btn', type: 'button' }, 'Replace stored public key');
-  ksave.addEventListener('click', () => busy(ksave, async () => { await api('update_key', { key: kta.value }); render(); toast('Key updated.'); }));
-  root.append(el('div', { class: 'card stack' }, el('h2', {}, 'Your key'),
+  const saved = () => {
+    render();
+    toast(S.identity.pq && S.identity.pq.length ? 'Key updated. Your Seal ID shows the post-quantum mark.' : 'Key updated.');
+  };
+  ksave.addEventListener('click', () => busy(ksave, async () => {
+    try { await api('update_key', { key: kta.value }); }
+    catch (e) {
+      // 1.6.0: this copy would drop the post-quantum subkey — say so, and only go on if they really mean it
+      if (e.code !== 'drops_pq') throw e;
+      kmsg.replaceChildren(el('div', { class: 'notice warn stack' }, el('div', {}, e.message),
+        el('div', {}, 'Usually that means this copy was exported by an app that doesn’t know post-quantum subkeys yet. Export your key from Seal Chat instead (or use Seal Chat’s “Update my Seal ID”).'),
+        el('div', { class: 'row wrapline' },
+          el('button', { class: 'btn small danger', type: 'button', onclick: ev => busy(ev.currentTarget, async () => { await api('update_key', { key: kta.value, allow_drop: true }); saved(); }) }, 'Replace it anyway'),
+          el('button', { class: 'btn small ghost', type: 'button', onclick: () => kmsg.replaceChildren() }, 'Cancel'))));
+      return;
+    }
+    saved();
+  }));
+  const kmsg = el('div');
+  const pqNow = I.pq || [];
+  const pqRow = pqNow.length
+    ? [el('dt', {}, 'Post-quantum'), el('dd', {}, pqBadge(pqNow), ' ', el('span', { class: 'small muted' }, pqNow[pqNow.length - 1].algo + ' · subkey …' + pqNow[pqNow.length - 1].fp.slice(-16)))]
+    : [el('dt', {}, 'Post-quantum'), el('dd', { class: 'small muted' }, 'No post-quantum encryption subkey')];
+  root.append(el('div', { class: 'card stack', id: 'yourkey' }, el('h2', {}, 'Your key'),
     el('dl', { class: 'kv' }, el('dt', {}, 'Fingerprint'), el('dd', { class: 'mono' }, fpGroups(I.fp)), el('dt', {}, 'Algorithm'), el('dd', {}, I.algo),
+      pqRow,
+      I.pq_retired && I.pq_retired.length ? [el('dt', {}, 'Retired'), el('dd', { class: 'small muted' }, I.pq_retired.length + ' older post-quantum subkey' + (I.pq_retired.length === 1 ? '' : 's') + ' (kept so old messages still open)')] : null,
       I.reset_from ? [el('dt', {}, 'Replaced key'), el('dd', { class: 'mono' }, fpGroups(I.reset_from))] : null),
+    pqNow.length ? '' : el('p', { class: 'small muted' }, 'Using the same key in Seal Chat? Seal Chat 1.12 and later add a post-quantum subkey to it. In Seal Chat 1.14 or later, open Settings → Your Seal ID and press “Update my Seal ID” — it sends the updated key here, signed with your key. Or export your public key from Seal Chat and paste it below.'),
     el('p', { class: 'small muted' }, 'After adding a subkey or extending the expiry date, paste the updated PUBLIC key here (same fingerprint).'),
-    kta, ksave));
+    kta, ksave, kmsg));
 
   // Password
   const pw = el('input', { type: 'password', autocomplete: 'new-password', placeholder: S.has_password ? 'New password (empty = remove)' : 'At least 10 characters' });

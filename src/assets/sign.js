@@ -5,18 +5,35 @@
 // Alternative: sign the statement elsewhere (gpg, Seal Post, …) and paste the
 // signature back.
 import * as openpgp from './openpgp.min.mjs';
+import { dearmor, armor, concat, pqGroups, groupPackets, unlockSecret, lockSecret } from './pqkeys.js';
 
 let key = null;          // decrypted openpgp.PrivateKey
+// 1.6.0: post-quantum subkeys from the loaded file (OpenPGP.js can't keep them):
+// [{ pub, sigs, material (unlocked) | null, secret (as in the file) }]
+let pq = [];
 const listeners = new Set();
+
+/** The key Seal ID writes out = what OpenPGP.js writes + the post-quantum subkeys it left out. */
+async function withPq(classic, kind, passphrase) {
+  const parts = [classic];
+  for (const g of pq) {
+    if (kind === 'PUBLIC KEY BLOCK') parts.push(groupPackets(g, null));
+    // unlocked: lock it like the rest; couldn't open it: keep it exactly as it was in the file
+    else parts.push(groupPackets(g, g.material ? await lockSecret(g.material, passphrase) : g.secret));
+  }
+  return armor(kind, concat(...parts));
+}
 
 export const signer = {
   loaded: () => key !== null,
   fp: () => (key ? key.getFingerprint().toUpperCase() : null),
-  publicArmored: () => (key ? key.toPublic().armor() : null),
+  /** 1.6.0: how many post-quantum subkeys the loaded key carries (kept in everything written here). */
+  pqCount: () => pq.length,
+  publicArmored: async () => (key ? withPq(key.toPublic().write(), 'PUBLIC KEY BLOCK') : null),
   /** The unlocked key, armored WITHOUT a passphrase — only for encrypting it again (keystore.js). */
-  secretArmored: () => (key ? key.armor() : null),
+  secretArmored: async () => (key ? withPq(key.write(), 'PRIVATE KEY BLOCK', '') : null),
   onChange(fn) { listeners.add(fn); },
-  forget() { key = null; listeners.forEach(f => f()); },
+  forget() { key = null; pq = []; listeners.forEach(f => f()); },
   async load(text, passphrase) {
     let k;
     try {
@@ -30,7 +47,17 @@ export const signer = {
       try { k = await openpgp.decryptKey({ privateKey: k, passphrase }); }
       catch { throw new Error('Wrong passphrase.'); }
     }
+    // 1.6.0: find the post-quantum subkeys OpenPGP.js skipped, and open them with the same passphrase
+    let groups = [];
+    try { groups = pqGroups(typeof text === 'string' && text.includes('-----BEGIN') ? dearmor(text).bin : text); } catch { groups = []; }
+    const found = [];
+    for (const g of groups) {
+      let material = null;
+      try { material = await unlockSecret(g.secret, passphrase || ''); } catch { /* another passphrase: carried along locked */ }
+      found.push({ pub: g.pub, sigs: g.sigs, secret: g.secret, material });
+    }
     key = k;
+    pq = found;
     listeners.forEach(f => f());
     return signer.fp();
   },
@@ -43,7 +70,7 @@ export const signer = {
   async exportLocked(passphrase) {
     if (!key) throw new Error('No key loaded.');
     checkPassphrase(passphrase);
-    return (await openpgp.encryptKey({ privateKey: key, passphrase })).armor();
+    return withPq((await openpgp.encryptKey({ privateKey: key, passphrase })).write(), 'PRIVATE KEY BLOCK', passphrase);
   },
 };
 

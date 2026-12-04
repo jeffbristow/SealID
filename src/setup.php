@@ -40,7 +40,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $payload = Chain::nextPayload('eldest', $body, [], $url, $k['fp']);
                 $_SESSION['setup_pending'] = ['url' => $url, 'key' => (string)$b['key'], 'payload' => $payload];
                 json_out(['ok' => true, 'payload' => $payload, 'fp' => $k['fp'], 'algo' => Pgp::algoName($k['primary']), 'uids' => $k['uids'],
-                    'signing_subkeys' => count($k['signers']) - 1, 'reset_from' => $body['reset_from'] ?? null]);
+                    'signing_subkeys' => count($k['signers']) - 1, 'pq' => $k['pq'], 'reset_from' => $body['reset_from'] ?? null]);
 
             case 'finish':
                 $p = $_SESSION['setup_pending'] ?? null;

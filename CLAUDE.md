@@ -32,6 +32,7 @@ green design (`src/assets/site.css`), logo `src/assets/seal-id.svg`.
 | `src/lib/update.php` | one-click updates from signed GitHub release packages, undo (1.1.0) |
 | `src/lib/proofs/sealchat.php` | Seal Chat proofs: same key, or attestation signed by the Seal Chat key (1.2.0) |
 | `src/assets/keystore.js` | optional saved key: on this device (passkey PRF / passphrase) or encrypted server copy (1.2.0) |
+| `src/assets/pqkeys.js` | 1.6.0: carries post-quantum subkeys through keys the browser writes (OpenPGP.js drops them): packets, armor, S2K lock/unlock via Web Crypto |
 | `tools/release.mjs` | builds + signs `dist/SealID-<v>.zip(.sig)` from the tag |
 | `src/assets/` | css, logo, admin.js, sign.js, bundled OpenPGP.js 6.3.2 (LGPL) |
 | `tests/` | CLI tests: `php tests/run.php` (fixtures made by `node tests/make-fixtures.mjs`) |
@@ -80,6 +81,16 @@ https addresses: proofs, vouching, inbox, withdrawal, mirror fallback).
 - Saved keys: the server only ever stores ciphertext made in the browser (keystore.js); never add a
   path where the server can sign by itself.
 - `Element.append()` prints null as "null": pass '' (el() filters nulls, append does not).
+
+## 1.6.0 rules (post-quantum)
+
+- OpenPGP.js 6.3 silently drops RFC 9980 subkeys (algorithm 35/36). Never write out a user's key with
+  `key.armor()` / `write()` alone: go through `signer.publicArmored/secretArmored/exportLocked` (sign.js),
+  which add the subkeys back (pqkeys.js).
+- The post-quantum mark comes only from `Pgp::readKey()['pq']` on the STORED copy of the current key —
+  bound by the primary, not revoked, not expired. Never from an unsigned hint.
+- `api.php?a=key_update` only ever MERGES (`Pgp::mergeKeys`): it must never remove packets.
+- Test fixtures in tests/fixtures/pq are made with Seal Chat's own code (tests/make-pq-fixtures.cjs).
 
 ## Hosting lessons
 

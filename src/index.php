@@ -57,6 +57,7 @@ page_start($name . ' — Seal ID', [
       <span class="badge s-verified">OpenPGP key</span>
       <?= fp_html($st['fp']) ?>
       <span class="small faint"><?= h(Pgp::algoName($st['parsed_key']['primary'])) ?></span>
+      <?= pq_badge($st['pq'] ?? []) ?>
       <a class="small" href="api.php?a=key">Download</a>
     </div>
   </div>

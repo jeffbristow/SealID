@@ -108,7 +108,7 @@ function stepKey(start = 'private') {
     err.classList.add('hidden');
     seg.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(MODES[i] === m)));
     if (m === 'private') {
-      holder.append(keyForm({ onLoaded: () => { state.publicKey = signer.publicArmored(); prepare(err); } }));
+      holder.append(keyForm({ onLoaded: async () => { state.publicKey = await signer.publicArmored(); prepare(err); } }));
     } else if (m === 'public') {
       const ta = el('textarea', { placeholder: '-----BEGIN PGP PUBLIC KEY BLOCK-----', spellcheck: 'false' });
       const go = el('button', { class: 'btn primary', type: 'button' }, 'Use this public key');
@@ -246,6 +246,7 @@ function stepSign(r) {
       el('dt', {}, 'Name'), el('dd', {}, state.name),
       el('dt', {}, 'Key'), el('dd', { class: 'mono' }, fpGroups(r.fp)),
       el('dt', {}, 'Algorithm'), el('dd', {}, r.algo + (r.signing_subkeys ? ' (+ signing subkey)' : '')),
+      r.pq && r.pq.length ? [el('dt', {}, 'Post-quantum'), el('dd', {}, '🛡 ' + r.pq[r.pq.length - 1].algo + ' encryption subkey — your Seal ID will show the post-quantum mark')] : null,
       el('dt', {}, 'User IDs'), el('dd', {}, (r.uids || []).join(', ') || '—')),
     r.reset_from ? el('div', { class: 'notice warn' }, 'This replaces the old key ' + fpGroups(r.reset_from) + '.') : null,
     el('div', { class: 'field' }, el('label', {}, 'Fallback password (optional)'), pw,

@@ -206,6 +206,11 @@ final class Chain
             $st['updated'] = $ts;
         }
         $st['parsed_key'] = $parsed;
+        // 1.6.0: post-quantum encryption subkeys of the stored copy of the current key
+        $cur = null;
+        try { $cur = is_string($st['key']) ? Pgp::readKey($st['key']) : null; } catch (PgpError $e) { /* none */ }
+        $st['pq'] = $cur['pq'] ?? [];
+        $st['pq_retired'] = $cur['pq_retired'] ?? [];
         return $st;
     }
 
@@ -315,6 +320,43 @@ final class Chain
             self::$state = $st;
             self::writeBundle();
             return $st;
+        });
+    }
+
+    /**
+     * 1.6.0: the exact text an owner signs to send an updated copy of their key
+     * (api.php?a=key_update — used by Seal Chat's one-click update).
+     */
+    public static function keyUpdateText(string $url, string $fp, int $ts, string $keySha256): string
+    {
+        return 'sealid-key-update-v1|' . $url . '|' . $fp . '|' . $ts . '|' . $keySha256;
+    }
+
+    /**
+     * 1.6.0: merge an updated copy of the current key into the stored one: new
+     * subkeys (e.g. post-quantum) and signatures (e.g. a subkey revocation) are
+     * added, nothing is removed. Returns ['st' => state, 'changed' => bool].
+     */
+    public static function mergeKey(string $armored): array
+    {
+        return with_lock(function () use ($armored) {
+            $k = Pgp::readKey($armored);
+            $own = self::own();
+            $st = self::state(true);
+            $fp = $st['fp'] ?? '';
+            if ($k['fp'] !== $fp) throw new ChainError('That key has a different fingerprint. Use key rotation to change keys.');
+            $old = (string)($own['keys'][$fp] ?? $st['key']);
+            $merged = Pgp::mergeKeys($old, $armored);
+            if (strlen($merged) > 200000) throw new ChainError('The key would become too large.');
+            if (Pgp::readKey($merged)['fp'] !== $fp) throw new ChainError('The merged key did not read back.');
+            $changed = Pgp::mergeKeys($old, $old) !== $merged;     // same packets → nothing new
+            if (!$changed) return ['st' => $st, 'changed' => false];
+            $own['keys'][$fp] = $merged;
+            $st = self::verifyLinks($own['links'], $own['keys'], $own['url']);
+            jwrite('chain.json', $own);
+            self::$state = $st;
+            self::writeBundle();
+            return ['st' => $st, 'changed' => true];
         });
     }
 

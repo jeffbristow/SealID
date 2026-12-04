@@ -71,7 +71,7 @@ function verdict_style(string $v): array
           <?php if ($res['bio'] !== ''): ?><p class="small muted bio"><?= nl2br(h($res['bio'])) ?></p><?php endif; ?>
         </div>
       </div>
-      <div class="keyrow"><span class="small muted">OpenPGP key</span> <?= fp_html($res['fp']) ?> <span class="small faint"><?= h($res['algo']) ?></span></div>
+      <div class="keyrow"><span class="small muted">OpenPGP key</span> <?= fp_html($res['fp']) ?> <span class="small faint"><?= h($res['algo']) ?></span> <?= pq_badge($res['pq'] ?? []) ?></div>
 
       <?php foreach ($res['warnings'] as $w): ?><div class="notice warn"><?= h($w) ?></div><?php endforeach; ?>
 

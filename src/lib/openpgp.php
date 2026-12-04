@@ -22,6 +22,12 @@ final class PgpError extends RuntimeException {}
 final class Pgp
 {
     private const ED25519_OID = "\x2B\x06\x01\x04\x01\xDA\x47\x0F\x01";
+    /**
+     * 1.6.0: post-quantum ENCRYPTION subkeys (RFC 9980 composite ML-KEM).
+     * algorithm => [name, classic public key bytes, ML-KEM public key bytes].
+     * Seal ID never encrypts; it only checks that the primary key bound them.
+     */
+    public const PQ_ALGOS = [35 => ['ML-KEM-768 + X25519', 32, 1184], 36 => ['ML-KEM-1024 + X448', 56, 1568]];
     private const HASHES = [2 => 'sha1', 8 => 'sha256', 9 => 'sha384', 10 => 'sha512', 11 => 'sha224', 12 => 'sha3-256', 14 => 'sha3-512'];
     private const OPENSSL_HASHES = ['sha1' => OPENSSL_ALGO_SHA1, 'sha224' => OPENSSL_ALGO_SHA224, 'sha256' => OPENSSL_ALGO_SHA256, 'sha384' => OPENSSL_ALGO_SHA384, 'sha512' => OPENSSL_ALGO_SHA512];
 
@@ -190,6 +196,10 @@ final class Pgp
             } elseif ($algo === 27) {
                 $pk = substr($body, $p, 32);
                 if (strlen($pk) === 32) $k['material'] = ['pk' => $pk];
+            } elseif (isset(self::PQ_ALGOS[$algo])) {
+                // 1.6.0: fixed-size composite key; only its exact size is checked here
+                [, $ecc, $kem] = self::PQ_ALGOS[$algo];
+                if (strlen($body) === $p + $ecc + $kem) $k['material'] = ['pq' => true];
             }
         } catch (PgpError $e) {
             $k['material'] = null;
@@ -258,7 +268,7 @@ final class Pgp
             }
         }
         if ($primary === null) throw new PgpError('No public key found.');
-        if ($primary['material'] === null) {
+        if ($primary['material'] === null || isset(self::PQ_ALGOS[$primary['algo']])) {
             throw new PgpError('This key uses an algorithm Seal ID cannot verify yet (supported: Ed25519 and RSA).');
         }
         $revoked = false;
@@ -266,7 +276,16 @@ final class Pgp
             if ($s['type'] === 0x20 && self::verifyHashed($primary, $s, self::keyHashPrefix($primary), true)) $revoked = true;
         }
         $signers = [$primary];
+        $pq = [];
+        $pqRetired = [];
         foreach ($subkeys as $sk) {
+            if (isset(self::PQ_ALGOS[$sk['algo']])) {
+                $info = self::pqSubkey($primary, $sk);
+                if ($info !== null) {
+                    if ($info['retired']) $pqRetired[] = $info; else $pq[] = $info;
+                }
+                continue;
+            }
             if ($sk['material'] === null) continue;
             $bound = false;
             $canSign = false;
@@ -295,7 +314,119 @@ final class Pgp
             'uids' => $names,
             'revoked' => $revoked,
             'algo' => self::algoName($primary),
+            'pq' => $pq,                 // 1.6.0: usable post-quantum encryption subkeys
+            'pq_retired' => $pqRetired,  //        revoked or expired ones
         ];
+    }
+
+    /**
+     * 1.6.0: a post-quantum subkey counts when the primary key bound it with a
+     * valid subkey binding signature (no SHA-1). Revoked (by the primary) or
+     * expired subkeys are returned with 'retired' set. Null: not bound at all.
+     */
+    private static function pqSubkey(array $primary, array $sk): ?array
+    {
+        if ($sk['material'] === null || $sk['version'] !== $primary['version']) return null;
+        $data = self::keyHashPrefix($primary) . self::keyHashPrefix($sk);
+        $best = null;
+        $revoked = false;
+        foreach ($sk['sigs'] as $s) {
+            if ($s['type'] === 0x28 && self::verifyHashed($primary, $s, $data)) $revoked = true;
+            if ($s['type'] !== 0x18 || !self::verifyHashed($primary, $s, $data)) continue;
+            $flags = $s['sub'][27][0] ?? null;
+            if ($flags !== null && $flags !== '' && !(ord($flags[0]) & 0x0C)) continue;   // bound, but not for encryption
+            if ($best === null || self::sigCreated($s) >= self::sigCreated($best)) $best = $s;
+        }
+        if ($best === null) return null;
+        $exp = $best['sub'][9][0] ?? '';
+        $expires = strlen($exp) === 4 && unpack('N', $exp)[1] > 0 ? $sk['created'] + unpack('N', $exp)[1] : 0;
+        $retired = $revoked ? 'revoked' : ($expires && $expires <= time() ? 'expired' : false);
+        return [
+            'fp' => $sk['fp'],
+            'algo' => self::PQ_ALGOS[$sk['algo']][0],
+            'created' => $sk['created'],
+            'expires' => $expires,
+            'retired' => $retired,
+        ];
+    }
+
+    /* ------------------------------------------------------------------
+     * 1.6.0: merging two copies of the same public key
+     * ------------------------------------------------------------------ */
+
+    /** Packets of a public key grouped as primary / direct sigs / user IDs / subkeys (raw bytes kept). */
+    private static function keyParts(string $armoredOrBinary): array
+    {
+        $bin = str_contains($armoredOrBinary, '-----BEGIN PGP') ? self::dearmor($armoredOrBinary, $kind) : $armoredOrBinary;
+        if (isset($kind) && $kind !== 'PUBLIC KEY BLOCK') {
+            throw new PgpError($kind === 'PRIVATE KEY BLOCK' ? 'That is a PRIVATE key. Seal ID only needs your PUBLIC key — never upload your private key.' : 'Expected a PUBLIC KEY BLOCK.');
+        }
+        $k = ['primary' => null, 'direct' => [], 'uids' => [], 'subs' => []];
+        $cur = null;
+        foreach (self::packets($bin) as [$tag, $body]) {
+            if ($tag === 6) {
+                if ($k['primary'] !== null) break;
+                $k['primary'] = $body;
+                $cur = &$k['direct'];
+            } elseif ($tag === 5 || $tag === 7) {
+                throw new PgpError('That is a PRIVATE key. Seal ID only needs your PUBLIC key — never upload your private key.');
+            } elseif ($tag === 13 || $tag === 17 || $tag === 14) {
+                $group = $tag === 14 ? 'subs' : 'uids';
+                $id = $tag . ':' . hash('sha256', $body);
+                $k[$group][$id] ??= ['tag' => $tag, 'body' => $body, 'sigs' => []];
+                unset($cur);
+                $cur = &$k[$group][$id]['sigs'];
+            } elseif ($tag === 2 && $k['primary'] !== null && isset($cur)) {
+                $cur[hash('sha256', $body)] = $body;
+            }
+        }
+        unset($cur);
+        if ($k['primary'] === null) throw new PgpError('No public key found.');
+        return $k;
+    }
+
+    /**
+     * Everything in $a plus whatever $b adds (new user IDs, subkeys, signatures —
+     * e.g. a post-quantum subkey or a revocation). Nothing is ever removed.
+     * Both must be the same key. Returns an armored public key.
+     */
+    public static function mergeKeys(string $a, string $b): string
+    {
+        $ka = self::keyParts($a);
+        $kb = self::keyParts($b);
+        if ($ka['primary'] !== $kb['primary']) throw new PgpError('These are two different keys.');
+        $ka['direct'] += $kb['direct'];
+        foreach (['uids', 'subs'] as $g) {
+            foreach ($kb[$g] as $id => $item) {
+                if (isset($ka[$g][$id])) $ka[$g][$id]['sigs'] += $item['sigs'];
+                else $ka[$g][$id] = $item;
+            }
+        }
+        $out = self::packet(6, $ka['primary']);
+        foreach ($ka['direct'] as $s) $out .= self::packet(2, $s);
+        foreach (['uids', 'subs'] as $g) {
+            foreach ($ka[$g] as $item) {
+                $out .= self::packet($item['tag'], $item['body']);
+                foreach ($item['sigs'] as $s) $out .= self::packet(2, $s);
+            }
+        }
+        return self::armor('PUBLIC KEY BLOCK', $out);
+    }
+
+    /** One packet in the new format. */
+    private static function packet(int $tag, string $body): string
+    {
+        $n = strlen($body);
+        if ($n < 192) $len = chr($n);
+        elseif ($n < 8384) $len = chr((($n - 192) >> 8) + 192) . chr(($n - 192) & 0xFF);
+        else $len = "\xFF" . pack('N', $n);
+        return chr(0xC0 | $tag) . $len . $body;
+    }
+
+    public static function armor(string $kind, string $bin): string
+    {
+        return "-----BEGIN PGP $kind-----\n\n" . chunk_split(base64_encode($bin), 64, "\n")
+            . '=' . base64_encode(self::crc24($bin)) . "\n-----END PGP $kind-----\n";
     }
 
     public static function algoName(array $k): string

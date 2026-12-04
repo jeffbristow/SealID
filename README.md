@@ -169,6 +169,30 @@ If Seal Chat uses the same key as your Seal ID, it proves itself; otherwise
 Seal Chat signs the proof with its own key and delivers the signature to
 `api.php?a=attest`.
 
+### Post-quantum encryption (1.6.0)
+
+If your key has a **post-quantum encryption subkey** (RFC 9980: ML-KEM-768 +
+X25519, as Seal Chat 1.12 and later add, or ML-KEM-1024 + X448), your Seal ID
+shows a 🛡 **Post-quantum encryption** mark next to the key — on your profile,
+in the checker, and on other Seal IDs that look you up. Every Seal ID works
+this out from the key itself: the subkey counts only if your main key signed it
+onto the key, and it hasn't been revoked or expired. (Seal ID's own statements
+are still signed with your main key.)
+
+To add the subkey to a Seal ID you already have:
+
+* **From Seal Chat (one click)** — Settings → Your Seal ID → **Update my Seal ID**.
+  Seal Chat sends your updated public key signed with that same key
+  (`api.php?a=key_update`); no Seal ID password is involved. Seal ID adds the new
+  subkeys and signatures to its copy and never removes anything — so retiring
+  or replacing your subkey in Seal Chat reaches your Seal ID the same way.
+* **By hand** — export your public key from Seal Chat and paste it in Admin →
+  Settings → Your key. If a pasted copy would drop a post-quantum subkey (for
+  example one exported by an app that doesn't know them), Seal ID asks first.
+
+Seal ID's browser tools keep the subkey too: setting up with a Seal Chat key,
+saving your key on a device and **Back up your key** all carry it along.
+
 ### Profile picture
 
 Add a picture under **Admin → Profile**. It's cropped square and re-drawn on
@@ -179,7 +203,8 @@ the picture you signed.
 ### Supported keys
 
 Ed25519 (GnuPG, OpenPGP.js, Seal Post, Seal Chat — including v6 keys) and RSA
-2048+. Signing subkeys (e.g. a YubiKey setup) work.
+2048+. Signing subkeys (e.g. a YubiKey setup) work. Post-quantum encryption
+subkeys (1.6.0) are recognised and kept; see above.
 
 ## Development
 
@@ -189,6 +214,10 @@ node tests/make-fixtures.mjs   # regenerate OpenPGP.js test keys
 node tests/make-chain.mjs      # regenerate the chain fixture
 node tests/e2e.mjs <url> <setup_code>   # end-to-end against a fresh install
 php tests/update-test.php      # updater: signed / tampered / forged packages, undo
+node tests/test-pqkeys.mjs     # 1.6.0: the browser keeps post-quantum subkeys (+ PHP / Seal Chat cross-checks)
+node tests/e2e-pq.mjs <url> <setup_code>            # 1.6.0: post-quantum mark + one-click key update
+node tests/e2e-pq-browser.mjs <url> <code> <outdir> # 1.6.0: same in headless Edge (setup, saved key, backup)
+node tests/make-pq-fixtures.cjs                     # regenerate tests/fixtures/pq with Seal Chat's code
 ```
 
 ### Releasing

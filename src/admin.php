@@ -226,7 +226,18 @@ if ($isPost) {
                 json_out(['ok' => true] + admin_state());
 
             case 'update_key':
-                try { Chain::updateKey((string)($b['key'] ?? '')); } catch (ChainError | PgpError $e) { fail(400, $e->getMessage()); }
+                // 1.6.0: replacing the stored copy must not quietly drop a post-quantum subkey
+                $newKey = (string)($b['key'] ?? '');
+                try {
+                    $nk = Pgp::readKey($newKey);
+                    $keep = array_column(array_merge($nk['pq'], $nk['pq_retired']), 'fp');
+                    $drops = array_values(array_filter(array_column($st['pq'], 'fp'), fn($f) => !in_array($f, $keep, true)));
+                    if ($drops && $nk['fp'] === $st['fp'] && empty($b['allow_drop'])) {
+                        json_out(['ok' => false, 'code' => 'drops_pq', 'drops' => $drops,
+                            'error' => 'This copy of your key doesn’t have your post-quantum subkey (' . implode(', ', array_map(fn($f) => '…' . substr($f, -16), $drops)) . '), which the stored copy has. Without it, the post-quantum mark goes away.'], 409);
+                    }
+                    Chain::updateKey($newKey);
+                } catch (ChainError | PgpError $e) { fail(400, $e->getMessage()); }
                 json_out(['ok' => true] + admin_state());
 
             case 'password':
@@ -395,6 +406,7 @@ function admin_state(): array
             'avatar' => $st['avatar'] ?? null, 'avatar_url' => avatar_url(),
             'algo' => Pgp::algoName($st['parsed_key']['primary']), 'seq' => $st['seq'], 'created' => $st['created'],
             'reset_from' => $st['reset_from'], 'fps' => $st['fps'],
+            'pq' => $st['pq'] ?? [], 'pq_retired' => $st['pq_retired'] ?? [],      // 1.6.0
         ],
         'proofs' => own_proofs(),
         'addresses' => admin_addresses($st),

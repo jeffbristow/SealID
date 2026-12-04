@@ -106,6 +106,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); box-sha
 .badge.s-verified { color: var(--accent); border-color: #1f5a41; background: rgba(60, 207, 145, .1); }
 .badge.s-witnessed { color: var(--blue); border-color: #234a73; background: rgba(90, 169, 255, .1); }
 .badge.s-failed { color: var(--red); border-color: #6b2a2a; background: rgba(255, 100, 100, .08); }
+.badge.s-pq { color: var(--blue); border-color: #234a73; background: rgba(90, 169, 255, .1); cursor: help; font-family: var(--font, inherit); }
+.badge.s-pq::before { display: none; }
 .badge.s-unreachable, .badge.s-pending { color: var(--amber); border-color: #6b5420; background: rgba(240, 180, 69, .08); }
 
 /* Proof text box */

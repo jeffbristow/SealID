@@ -193,6 +193,7 @@ signed vouch link can be checked independently.
 | `GET ?a=status` | this server's proof statuses; re-checks a few stale ones |
 | `POST ?a=inbox` `{from, seq}` | vouch notification (rate-limited) |
 | `POST ?a=reach` `{url}` | "can you reach me?" — fetches another installation's bundle and reports what it got. Used by the setup page's reachability test (rate-limited) |
+| `POST ?a=key_update` `{key, ts, sig}` | 1.6.0: an updated copy of the identity's current key, sent by the owner's app (Seal Chat). `sig` is a detached signature by that key over `sealid-key-update-v1|<address>|<fp>|<ts>|<sha256 hex of key>`; `ts` must be within 15 minutes of the server's clock and not older than the last accepted one (a replay can only merge what is already there). The copy is **merged** into the stored key (section 9). Answers `{ok, changed, fp, pq[], pq_retired[]}`. 10 per hour per IP |
 | `GET ?a=lookup&q=…` | public checker (1.5.0): `q` is a domain or Seal ID address. Answers `{verdict, title, message, checked, checked_url, …}` with `verdict` one of `valid`, `not_confirmed`, `invalid`, `unreachable`, `none`, `bad_address`, `busy` (HTTP 429); a valid answer adds `url, name, bio, avatar, fp, algo, alias, alias_how, proofs[], verified_count, warnings[]`. CORS `*`, rate-limited, cached 10 minutes; 403 when the owner turned it off |
 
 All outgoing requests are HTTPS only, to public IP addresses only (private and
@@ -214,3 +215,27 @@ Later: Seal Post and Seal Chat sign directly, phone approval by QR code.
 
 Admin login uses the same mechanism: sign a one-time challenge. An optional
 password can be set as a fallback.
+
+## 9. Post-quantum encryption subkeys (1.6.0)
+
+A key may carry RFC 9980 post-quantum **encryption** subkeys: algorithm 35
+(ML-KEM-768 + X25519, v4 or v6) or 36 (ML-KEM-1024 + X448). Seal ID never
+encrypts; a verifier only decides whether the identity's **current key** (the
+stored copy in `keys`) has a usable one:
+
+* a subkey binding signature (type 0x18) by the primary key verifies (no SHA-1),
+  and its key flags, if present, include encryption (0x04 or 0x08);
+* no subkey revocation (0x28) by the primary key verifies;
+* it has not expired (key expiration time in the newest binding signature).
+
+If so, the identity shows the **post-quantum mark**. Revoked or expired ones
+are "retired". A subkey bound by any other key doesn't count, so the mark is as
+trustworthy as the chain itself; nothing new is signed or added to the bundle.
+
+**Updating the stored key.** The owner may replace the stored copy of the
+current key (same fingerprint) from the admin page, or merge one in through
+`api.php?a=key_update` (section 7). A merge keeps every packet of the stored
+copy and adds the user IDs, subkeys and signatures the new copy has that it
+lacks (signatures compared byte for byte) — an older copy can never remove a
+subkey or a revocation.
+

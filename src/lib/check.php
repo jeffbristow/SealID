@@ -162,6 +162,7 @@ function check_result(string $query, ?string $url, array $r, ?string $by = null)
         'avatar' => $r['avatar'] ?? null,
         'fp' => $r['fp'],
         'algo' => $r['algo'] ?? '',
+        'pq' => $r['pq'] ?? [],          // 1.6.0: post-quantum encryption subkeys (bound by the main key)
         'created' => $r['created'] ?? null,
         'alias' => $alias,
         'alias_how' => $alias ? ($r['alias_how'] ?? null) : null,

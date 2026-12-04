@@ -65,6 +65,20 @@ function fp_html(?string $fp): string
     return '<span class="fp"><span class="fp-head">' . h(implode(' ', $g)) . '</span> <b>' . h(implode(' ', $tail)) . '</b></span>';
 }
 
+/**
+ * 1.6.0: the post-quantum mark — the key has a usable post-quantum ENCRYPTION
+ * subkey bound by its main key. $pq: list from Pgp::readKey()['pq'].
+ */
+function pq_badge(array $pq): string
+{
+    if (!$pq) return '';
+    $p = $pq[count($pq) - 1];
+    $t = 'This key has a post-quantum encryption subkey (' . $p['algo'] . ', RFC 9980), signed onto the key by its main key: '
+        . 'messages encrypted to it stay private even against a future quantum computer. Subkey …' . substr($p['fp'], -16)
+        . ($p['expires'] ? ', valid until ' . gmdate('Y-m-d', $p['expires']) : '') . '. This Seal ID’s own signatures use the main key.';
+    return '<span class="badge s-pq" title="' . h($t) . '"><span aria-hidden="true">🛡</span> Post-quantum encryption</span>';
+}
+
 function status_badge(string $status, string $title = ''): string
 {
     return '<span class="badge s-' . h($status) . '"' . ($title !== '' ? ' title="' . h($title) . '"' : '') . '>' . h(status_label($status)) . '</span>';
